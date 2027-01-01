@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from grocy_mcp.client import GrocyClient
 from grocy_mcp.core.resolve import resolve_location, resolve_product
+from grocy_mcp.exceptions import GrocyResolveError
 
 
 async def stock_overview(client: GrocyClient) -> str:
@@ -21,37 +22,30 @@ async def stock_overview(client: GrocyClient) -> str:
 
 
 async def stock_expiring(client: GrocyClient) -> str:
-    """Return products that are expiring soon or already expired."""
+    """Return products that are due soon, overdue, expired or below minimum stock."""
     volatile = await client.get_volatile_stock()
-    expiring = volatile.get("expiring_products", [])
-    expired = volatile.get("expired_products", [])
-    missing = volatile.get("missing_products", [])
+    sections = [
+        ("Expiring soon:", "due_products"),
+        ("Overdue (past best before date):", "overdue_products"),
+        ("Expired:", "expired_products"),
+        ("Missing (below min stock):", "missing_products"),
+    ]
 
     lines = []
-
-    if expiring:
-        lines.append("Expiring soon:")
-        for item in expiring:
+    for title, key in sections:
+        items = volatile.get(key) or []
+        if not items:
+            continue
+        lines.append(title)
+        for item in items:
             product = item.get("product") or {}
-            name = product.get("name", f"Product {item.get('product_id')}")
-            lines.append(f"  {name}")
-
-    if expired:
-        lines.append("Expired:")
-        for item in expired:
-            product = item.get("product") or {}
-            name = product.get("name", f"Product {item.get('product_id')}")
-            lines.append(f"  {name}")
-
-    if missing:
-        lines.append("Missing (below min stock):")
-        for item in missing:
-            product = item.get("product") or {}
-            name = product.get("name", f"Product {item.get('product_id')}")
-            lines.append(f"  {name}")
+            # missing_products rows carry "id"/"name" instead of "product_id"
+            name = product.get("name") or item.get("name")
+            fallback = f"Product {item.get('product_id', item.get('id'))}"
+            lines.append(f"  {name or fallback}")
 
     if not lines:
-        return "No expiring, expired, or missing products found."
+        return "No expiring, overdue, expired, or missing products found."
 
     return "\n".join(lines)
 
@@ -64,9 +58,9 @@ async def stock_product_info(client: GrocyClient, product: str) -> str:
     product_data = info.get("product") or {}
     name = product_data.get("name", f"Product {product_id}")
     amount = info.get("stock_amount", 0)
-    best_before = info.get("next_best_before_date", "unknown")
+    best_before = info.get("next_due_date") or "unknown"
 
-    return f"Product: {name}\n  In stock: {amount}\n  Next best before: {best_before}"
+    return f"Product: {name}\n  In stock: {amount}\n  Next due date: {best_before}"
 
 
 async def stock_add(client: GrocyClient, product: str, amount: float, **kwargs) -> str:
@@ -83,11 +77,39 @@ async def stock_consume(client: GrocyClient, product: str, amount: float, **kwar
     return f"Consumed {amount} of '{product}' from stock."
 
 
-async def stock_transfer(client: GrocyClient, product: str, amount: float, to_location: str) -> str:
-    """Transfer stock to a different location."""
+async def stock_transfer(
+    client: GrocyClient,
+    product: str,
+    amount: float,
+    to_location: str,
+    from_location: str | None = None,
+) -> str:
+    """Transfer stock to a different location.
+
+    Without ``from_location`` the source is the only location, other than the destination,
+    that currently holds the product.
+
+    Raises:
+        GrocyResolveError: If the source cannot be determined unambiguously.
+    """
     product_id = await resolve_product(client, product)
-    location_id = await resolve_location(client, to_location)
-    await client.transfer_stock(product_id, amount, location_id)
+    to_id = await resolve_location(client, to_location)
+    if from_location is not None:
+        from_id = await resolve_location(client, from_location)
+    else:
+        locations = await client.get_product_stock_locations(product_id)
+        sources = [loc for loc in locations if int(loc["location_id"]) != to_id]
+        if len(sources) != 1:
+            listing = ", ".join(
+                f"{loc.get('location_name')} (ID {loc['location_id']}, amount {loc.get('amount')})"
+                for loc in locations
+            )
+            raise GrocyResolveError(
+                f"Cannot determine the source location for '{product}'. "
+                f"Current stock locations: {listing or 'none'}. Pass from_location."
+            )
+        from_id = int(sources[0]["location_id"])
+    await client.transfer_stock(product_id, amount, to_id, from_id)
     return f"Transferred {amount} of '{product}' to location '{to_location}'."
 
 

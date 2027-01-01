@@ -356,7 +356,7 @@ def cmd_stock_overview() -> None:
 
 @stock_app.command("expiring", rich_help_panel="View")
 def cmd_stock_expiring() -> None:
-    """Show expiring, expired, and missing products."""
+    """Show expiring, overdue, expired, and missing products."""
     if _output_json:
 
         async def _inner():
@@ -417,12 +417,15 @@ def cmd_stock_transfer(
     product: str = typer.Argument(..., help="Product name or ID."),
     amount: float = typer.Argument(..., help="Quantity to transfer."),
     to_location: str = typer.Argument(..., help="Destination location name or ID."),
+    from_location: str | None = typer.Option(
+        None, "--from", help="Source location name or ID (auto-detected if unambiguous)."
+    ),
 ) -> None:
     """Transfer stock to a different location."""
 
     async def _inner():
         async with _client() as client:
-            return await stock_transfer(client, product, amount, to_location)
+            return await stock_transfer(client, product, amount, to_location, from_location)
 
     _exec(_inner())
 
@@ -1024,12 +1027,14 @@ def cmd_meal_plan_add(
     recipe: str | None = typer.Option(None, "--recipe", "-r", help="Recipe name or ID."),
     note: str = typer.Option("", "--note", "-n", help="Free-text note."),
     meal_type: str = typer.Option("", "--type", help="Meal type (e.g. recipe, note)."),
+    servings: float | None = typer.Option(None, "--servings", help="Recipe servings."),
+    section: str | None = typer.Option(None, "--section", help="Meal plan section name or ID."),
 ) -> None:
     """Add an entry to the meal plan."""
 
     async def _inner():
         async with _client() as client:
-            return await meal_plan_add(client, day, recipe, note, meal_type)
+            return await meal_plan_add(client, day, recipe, note, meal_type, servings, section)
 
     _exec(_inner())
 

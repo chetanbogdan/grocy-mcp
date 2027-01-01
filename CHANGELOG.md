@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `stock_expiring` reads Grocy 4.x `due_products` / `overdue_products` from `/stock/volatile`
+- `stock_transfer` sends the required `location_id_from` (optional `from_location` / `--from`, else auto-detected)
+- `recipe_fulfillment` reads `need_fulfilled` (it always reported "cannot be fulfilled")
+- `stock_product_info` reads `next_due_date`
+- Recipe listing and name resolution skip Grocy's internal meal-plan recipes
+- Shopping list add merges with an existing row via `/stock/shoppinglist/add-product`
+- Shopping list view shows units and done items
+- `meal_plan_shopping` uses each entry's planned servings; `meal_plan_add` accepts `servings` and `section`; product entries are named
+- `recipe_consume_preview` uses Grocy's `recipes_pos_resolved` (servings, nesting, unit conversions, "any amount" ingredients)
+
 ### Added
 
 - **Testbed layer**: in-repo `testbed/` package for deterministic and provider-backed end-to-end Grocy workflow validation

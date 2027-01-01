@@ -55,8 +55,9 @@ async def recipe_fulfillment(client: GrocyClient, recipe: str) -> str:
     recipe_id = await resolve_recipe(client, recipe)
     fulfillment = await client.get_recipe_fulfillment(recipe_id)
 
-    recipe_name = fulfillment.get("recipe_name", f"Recipe {recipe_id}")
-    can_fulfill = not fulfillment.get("need_fulfillment", True)
+    recipe_name = (await client.get_recipe(recipe_id)).get("name", f"Recipe {recipe_id}")
+    # may arrive as int or numeric string
+    can_fulfill = bool(int(fulfillment.get("need_fulfilled") or 0))
     missing_count = fulfillment.get("missing_products_count", 0)
 
     status = (
@@ -75,33 +76,48 @@ async def recipe_consume(client: GrocyClient, recipe: str) -> str:
 
 
 async def recipe_consume_preview(client: GrocyClient, recipe: str) -> str:
-    """Preview what stock would be consumed for a recipe without actually consuming."""
+    """Preview what stock would be consumed for a recipe without actually consuming.
+
+    Uses Grocy's ``recipes_pos_resolved`` view (servings, nested recipes, unit conversions),
+    the same rows that consuming the recipe works from.
+    """
     recipe_id = await resolve_recipe(client, recipe)
-
-    # Get recipe ingredients
-    positions = await client.get_objects("recipes_pos")
-    recipe_positions = [p for p in positions if p.get("recipe_id") == recipe_id]
-
-    if not recipe_positions:
+    rows = await client.get_objects("recipes_pos_resolved", f"recipe_id={recipe_id}")
+    if not rows:
         return f"Recipe '{recipe}' has no ingredients — nothing to consume."
 
-    # Get product names and current stock
-    products = await client.get_objects("products")
-    product_map = {p["id"]: p.get("name", f"Product {p['id']}") for p in products}
-
-    stock_items = await client.get_stock()
-    stock_map = {}
-    for s in stock_items:
-        stock_map[s.get("product_id")] = s.get("amount", 0)
+    products = {p["id"]: p for p in await client.get_objects("products")}
+    units = {u["id"]: u.get("name", "") for u in await client.get_objects("quantity_units")}
 
     lines = [f"Preview — consuming recipe '{recipe}' would deduct:"]
-    for pos in recipe_positions:
-        pid = pos.get("product_id")
-        prod_name = product_map.get(pid, f"Product {pid}")
-        needed = pos.get("amount", 0)
-        in_stock = stock_map.get(pid, 0)
-        status = "OK" if in_stock >= needed else f"SHORT (have {in_stock})"
-        lines.append(f"  {prod_name}: {needed} — {status}")
+    deducted: dict[int, float] = {}
+    rejected: list[str] = []
+    for row in rows:
+        pid = row.get("product_id")
+        product = products.get(pid, {})
+        name = product.get("name", f"Product {pid}")
+        needed = float(row.get("recipe_amount") or 0)
+        in_stock = float(row.get("stock_amount") or 0)
+
+        # Same rules as Grocy's RecipesService::ConsumeRecipe
+        if int(row.get("only_check_single_unit_in_stock") or 0):
+            state = "in stock" if in_stock > 0 else "MISSING"
+            lines.append(f"  {name}: not deducted (only checks that any is in stock) — {state}")
+            continue
+
+        amount = max(min(needed, in_stock), 0)
+        unit = units.get(product.get("qu_id_stock"), "")
+        status = "OK" if in_stock >= needed else f"SHORT (need {needed:g}, have {in_stock:g})"
+        lines.append(f"  {name}: {f'{amount:g} {unit}'.strip()} — {status}")
+        deducted[pid] = deducted.get(pid, 0) + amount
+        if deducted[pid] > in_stock + 1e-9:
+            rejected.append(name)
+
+    if rejected:
+        lines.append(
+            f"WARNING: repeated ingredient(s) exceed stock ({', '.join(rejected)}); "
+            "Grocy would reject the whole consume."
+        )
 
     return "\n".join(lines)
 

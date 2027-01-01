@@ -115,8 +115,14 @@ class GrocyClient:
         resp = await self._request("POST", f"/stock/products/{product_id}/consume", json=data)
         return resp.json()
 
-    async def transfer_stock(self, product_id: int, amount: float, to_location_id: int) -> Any:
-        data = {"amount": amount, "location_id_to": to_location_id}
+    async def transfer_stock(
+        self, product_id: int, amount: float, to_location_id: int, from_location_id: int
+    ) -> Any:
+        data = {
+            "amount": amount,
+            "location_id_from": from_location_id,
+            "location_id_to": to_location_id,
+        }
         resp = await self._request("POST", f"/stock/products/{product_id}/transfer", json=data)
         return resp.json()
 
@@ -128,6 +134,10 @@ class GrocyClient:
     async def open_stock(self, product_id: int, amount: float = 1) -> Any:
         data = {"amount": amount}
         resp = await self._request("POST", f"/stock/products/{product_id}/open", json=data)
+        return resp.json()
+
+    async def get_product_stock_locations(self, product_id: int) -> list[dict]:
+        resp = await self._request("GET", f"/stock/products/{product_id}/locations")
         return resp.json()
 
     async def get_volatile_stock(self) -> dict:
@@ -147,10 +157,29 @@ class GrocyClient:
     async def add_shopping_list_item(
         self, product_id: int, amount: float = 1, shopping_list_id: int = 1, note: str | None = None
     ) -> int:
-        data = {"product_id": product_id, "amount": amount, "shopping_list_id": shopping_list_id}
-        if note:
-            data["note"] = note
-        return await self.create_object("shopping_list", data)
+        """Add to a shopping list, merging with an existing row. Returns the row ID.
+
+        ``amount`` is in the product's stock quantity unit.
+        """
+        # Grocy silently replaces an empty or zero product_amount with 1
+        if amount <= 0:
+            raise GrocyValidationError("Shopping list amount must be greater than 0.")
+
+        async def _row() -> dict:
+            items = await self.get_shopping_list(shopping_list_id)
+            return next((i for i in items if i.get("product_id") == product_id), {})
+
+        # add-product overwrites the note of an existing row, so send the merged one
+        notes = [n for n in ((await _row()).get("note"), note) if n]
+        data: dict[str, Any] = {
+            "product_id": product_id,
+            "product_amount": amount,
+            "list_id": shopping_list_id,
+        }
+        if notes:
+            data["note"] = "; ".join(dict.fromkeys(notes))
+        await self._request("POST", "/stock/shoppinglist/add-product", json=data)
+        return (await _row())["id"]
 
     async def update_shopping_list_item(self, item_id: int, data: dict) -> None:
         await self.update_object("shopping_list", item_id, data)
@@ -169,7 +198,8 @@ class GrocyClient:
     # --- Recipes ---
 
     async def get_recipes(self) -> list[dict]:
-        return await self.get_objects("recipes")
+        """Return user recipes only, not Grocy's internal meal-plan recipes."""
+        return await self.get_objects("recipes", "type=normal")
 
     async def get_recipe(self, recipe_id: int) -> dict:
         return await self.get_object("recipes", recipe_id)
