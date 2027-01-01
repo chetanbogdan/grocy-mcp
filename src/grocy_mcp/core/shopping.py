@@ -6,27 +6,34 @@ from grocy_mcp.client import GrocyClient
 from grocy_mcp.core.resolve import resolve_product
 
 
-async def _product_name_map(client: GrocyClient) -> dict[int, str]:
-    """Return a mapping of product_id -> product name."""
-    products = await client.get_objects("products")
-    return {p["id"]: p.get("name", f"Product {p['id']}") for p in products}
-
-
 async def shopping_list_view(client: GrocyClient, list_id: int = 1) -> str:
     """Return a formatted view of the shopping list."""
     items = await client.get_shopping_list(list_id)
     if not items:
         return "No shopping list items found."
 
-    name_map = await _product_name_map(client)
+    products = {p["id"]: p for p in await client.get_objects("products")}
+    units = {u["id"]: u.get("name", "") for u in await client.get_objects("quantity_units")}
+    conversions = await client.get_objects("quantity_unit_conversions_resolved")
+    factors = {(c["product_id"], c["from_qu_id"], c["to_qu_id"]): c["factor"] for c in conversions}
 
     lines = [f"Shopping list #{list_id}:"]
     for item in items:
         product_id = item.get("product_id")
-        name = name_map.get(product_id, f"Product {product_id}")
+        product = products.get(product_id, {})
+        name = product.get("name", f"Product {product_id}") if product_id else "(no product)"
         amount = item.get("amount", 1)
         note = item.get("note")
-        line = f"  [{item['id']}] {name} — {amount}"
+        # Rows store the amount in the stock unit; qu_id is only the unit Grocy displays
+        stock_qu, shown_qu = product.get("qu_id_stock"), item.get("qu_id")
+        factor = factors.get((product_id, stock_qu, shown_qu))
+        quantity = f"{amount} {units.get(stock_qu, '')}".strip()
+        if factor is not None and shown_qu != stock_qu:
+            shown = f"{float(amount) * float(factor):g} {units.get(shown_qu, '')}".strip()
+            quantity = f"{shown} (= {quantity} in stock unit)"
+        line = f"  [{item['id']}] {name} — {quantity}"
+        if int(item.get("done") or 0):
+            line += " [done]"
         if note:
             line += f" ({note})"
         lines.append(line)

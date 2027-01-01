@@ -11,11 +11,12 @@ async def resolve_entity(
     entity: str,
     name_or_id: str,
     name_field: str = "name",
+    query: str | None = None,
 ) -> int:
     if name_or_id.isdigit():
         return int(name_or_id)
 
-    items = await client.get_objects(entity)
+    items = await client.get_objects(entity, *([query] if query else []))
     query_lower = name_or_id.lower()
 
     matches = [item for item in items if query_lower in item.get(name_field, "").lower()]
@@ -45,7 +46,7 @@ async def resolve_product(client: GrocyClient, name_or_id: str) -> int:
 
 
 async def resolve_recipe(client: GrocyClient, name_or_id: str) -> int:
-    return await resolve_entity(client, "recipes", name_or_id)
+    return await resolve_entity(client, "recipes", name_or_id, query="type=normal")
 
 
 async def resolve_chore(client: GrocyClient, name_or_id: str) -> int:

@@ -23,10 +23,17 @@ def mock_client():
         {"id": 1, "product_id": 1, "amount": 2, "shopping_list_id": 1, "note": None},
         {"id": 2, "product_id": 2, "amount": 1, "shopping_list_id": 1, "note": "fresh"},
     ]
-    client.get_objects.return_value = [
-        {"id": 1, "name": "Milk"},
-        {"id": 2, "name": "Bread"},
-    ]
+    entities = {
+        "products": [
+            {"id": 1, "name": "Milk", "qu_id_stock": 1},
+            {"id": 2, "name": "Bread", "qu_id_stock": 1},
+        ],
+        "quantity_units": [{"id": 1, "name": "Piece"}, {"id": 2, "name": "Pack"}],
+        "quantity_unit_conversions_resolved": [
+            {"product_id": 1, "from_qu_id": 1, "to_qu_id": 2, "factor": 0.5}
+        ],
+    }
+    client.get_objects.side_effect = lambda entity, query=None: entities[entity]
     client.add_shopping_list_item.return_value = 3
     client.update_shopping_list_item.return_value = None
     client.remove_shopping_list_item.return_value = None
@@ -40,6 +47,16 @@ async def test_shopping_list_view(mock_client):
     assert "Milk" in result
     assert "Bread" in result
     assert "2" in result
+
+
+async def test_shopping_list_view_units_and_done(mock_client):
+    mock_client.get_shopping_list.return_value = [
+        {"id": 1, "product_id": 1, "amount": 4, "qu_id": 2, "done": 1},
+        {"id": 2, "product_id": 2, "amount": 1, "qu_id": 1, "done": 0},
+    ]
+    result = await shopping_list_view(mock_client)
+    assert "[1] Milk — 2 Pack (= 4 Piece in stock unit) [done]" in result
+    assert result.endswith("[2] Bread — 1 Piece")
 
 
 async def test_shopping_list_add(mock_client):

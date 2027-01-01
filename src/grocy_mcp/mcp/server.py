@@ -145,7 +145,7 @@ def create_mcp_server() -> FastMCP:
 
     @mcp.tool()
     async def stock_expiring_tool() -> str:
-        """List products that are expiring soon, already expired, or below minimum stock.
+        """List products that are expiring soon, overdue, expired, or below minimum stock.
 
         Useful for daily checks or deciding what to consume or restock first.
         """
@@ -187,16 +187,20 @@ def create_mcp_server() -> FastMCP:
             return await stock_consume(client, product, amount)
 
     @mcp.tool()
-    async def stock_transfer_tool(product: str, amount: float, to_location: str) -> str:
+    async def stock_transfer_tool(
+        product: str, amount: float, to_location: str, from_location: str | None = None
+    ) -> str:
         """Move stock of a product to a different storage location.
 
         Args:
             product: Product name (e.g. "Milk") or numeric product ID.
             amount: Quantity to transfer.
             to_location: Destination location name (e.g. "Fridge") or numeric location ID.
+            from_location: Source location name or ID. Optional when the product is stored
+                in exactly one location other than the destination.
         """
         async with _get_client() as client:
-            return await stock_transfer(client, product, amount, to_location)
+            return await stock_transfer(client, product, amount, to_location, from_location)
 
     @mcp.tool()
     async def stock_inventory_tool(product: str, new_amount: float) -> str:
@@ -273,7 +277,8 @@ def create_mcp_server() -> FastMCP:
 
         Args:
             product: Product name (e.g. "Butter") or numeric product ID.
-            amount: Quantity to buy (default 1).
+            amount: Quantity to buy in the product's stock unit (default 1). Adds to the
+                existing item if the product is already on the list.
             list_id: Shopping list ID (default 1).
             note: Optional free-text note (e.g. "salted" or "organic").
         """
@@ -339,7 +344,7 @@ def create_mcp_server() -> FastMCP:
 
         Args:
             item_id: The shopping list item ID (from shopping_list_view_tool).
-            amount: New quantity.
+            amount: New quantity, in the product's stock unit.
         """
         async with _get_client() as client:
             return await shopping_list_set_amount(client, item_id, amount)
@@ -682,6 +687,8 @@ def create_mcp_server() -> FastMCP:
         recipe: str | None = None,
         note: str = "",
         meal_type: str = "",
+        servings: float | None = None,
+        section: str | None = None,
     ) -> str:
         """Add an entry to the meal plan.
 
@@ -693,9 +700,11 @@ def create_mcp_server() -> FastMCP:
             note: Optional free-text note (e.g. "Eat out" or "Leftovers").
             meal_type: Optional meal type (e.g. "recipe", "note"). Auto-detected
                        if not provided.
+            servings: Optional recipe servings (Grocy defaults to 1).
+            section: Optional meal plan section name or ID (e.g. "Dinner").
         """
         async with _get_client() as client:
-            return await meal_plan_add(client, day, recipe, note, meal_type)
+            return await meal_plan_add(client, day, recipe, note, meal_type, servings, section)
 
     @mcp.tool()
     async def meal_plan_remove_tool(entry_id: int) -> str:

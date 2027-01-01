@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from grocy_mcp.client import GrocyClient
-from grocy_mcp.core.resolve import resolve_recipe
+from grocy_mcp.core.resolve import resolve_entity, resolve_recipe
 
 
 def _meal_plan_section_id(entry: dict) -> int | None:
@@ -12,6 +12,24 @@ def _meal_plan_section_id(entry: dict) -> int | None:
         if value is not None:
             return int(value)
     return None
+
+
+def meal_plan_entry_label(entry: dict, recipe_map: dict, product_map: dict) -> str:
+    """Name a recipe or product entry, with its planned quantity. Empty for notes."""
+    if entry.get("type") == "product":
+        product_id = entry.get("product_id")
+        name = product_map.get(product_id, f"Product {product_id}")
+        amount = entry.get("product_amount")
+        return f"{name} x {amount}" if amount else name
+    name = recipe_map.get(entry.get("recipe_id")) or ""
+    servings = entry.get("recipe_servings")
+    return f"{name} ({servings} servings)" if name and servings else name
+
+
+async def _product_names(client: GrocyClient, entries: list[dict]) -> dict:
+    if not any(entry.get("type") == "product" for entry in entries):
+        return {}
+    return {p["id"]: p.get("name") for p in await client.get_objects("products")}
 
 
 async def meal_plan_list(client: GrocyClient) -> str:
@@ -28,12 +46,12 @@ async def meal_plan_list(client: GrocyClient) -> str:
     }
 
     entries.sort(key=lambda entry: entry.get("day", ""))
+    product_map = await _product_names(client, entries)
 
     lines = ["Meal plan:"]
     for entry in entries:
         day = entry.get("day", "?")
-        recipe_id = entry.get("recipe_id")
-        recipe_name = recipe_map.get(recipe_id, "")
+        label = meal_plan_entry_label(entry, recipe_map, product_map)
         meal_type = entry.get("type", "")
         note = entry.get("note", "")
         section_name = section_map.get(_meal_plan_section_id(entry))
@@ -41,8 +59,8 @@ async def meal_plan_list(client: GrocyClient) -> str:
         parts = [f"  [{entry['id']}] {day}"]
         if meal_type:
             parts.append(f"({meal_type})")
-        if recipe_name:
-            parts.append(f"— {recipe_name}")
+        if label:
+            parts.append(f"— {label}")
         if section_name:
             parts.append(f"[{section_name}]")
         if note:
@@ -59,8 +77,10 @@ async def meal_plan_add(
     recipe: str | None = None,
     note: str = "",
     meal_type: str = "",
+    servings: float | None = None,
+    section: str | None = None,
 ) -> str:
-    """Add an entry to the meal plan."""
+    """Add an entry to the meal plan. ``section`` is a section name or ID."""
     data: dict = {"day": day}
 
     if recipe is not None:
@@ -72,6 +92,10 @@ async def meal_plan_add(
 
     if note:
         data["note"] = note
+    if servings is not None:
+        data["recipe_servings"] = servings
+    if section is not None:
+        data["section_id"] = await resolve_entity(client, "meal_plan_sections", section)
 
     entry_id = await client.create_object("meal_plan", data)
     label = f"recipe '{recipe}'" if recipe else f"note '{note}'"
@@ -99,21 +123,32 @@ async def meal_plan_shopping(
     if end_date:
         entries = [entry for entry in entries if entry.get("day", "") <= end_date]
 
-    recipe_ids = {entry["recipe_id"] for entry in entries if entry.get("recipe_id")}
-    if not recipe_ids:
+    entries = [entry for entry in entries if entry.get("recipe_id")]
+    if not entries:
         return "No recipes found in the selected meal plan entries."
 
+    # Grocy keeps a hidden "mealplan-shadow" recipe per entry, scaled to its servings
     recipes = await client.get_objects("recipes")
     recipe_map = {recipe["id"]: recipe.get("name", f"Recipe {recipe['id']}") for recipe in recipes}
+    shadows = {r.get("name"): r["id"] for r in recipes if r.get("type") == "mealplan-shadow"}
 
-    added = []
-    for recipe_id in sorted(recipe_ids):
-        await client.add_recipe_to_shopping_list(recipe_id)
-        added.append(recipe_map.get(recipe_id, f"Recipe {recipe_id}"))
+    added, skipped = [], []
+    for entry in sorted(entries, key=lambda e: (e.get("day", ""), e.get("id", 0))):
+        label = f"{entry.get('day')} {meal_plan_entry_label(entry, recipe_map, {})}"
+        shadow_id = shadows.get(f"{entry.get('day')}#{entry.get('id')}")
+        if shadow_id is None:
+            skipped.append(label)
+            continue
+        await client.add_recipe_to_shopping_list(shadow_id)
+        added.append(label)
 
-    lines = [f"Added missing ingredients for {len(added)} recipe(s) to shopping list:"]
-    for name in added:
-        lines.append(f"  — {name}")
+    lines = [f"Added missing ingredients for {len(added)} meal plan entries to shopping list:"]
+    lines += [f"  — {label}" for label in added]
+    if skipped:
+        lines.append(
+            "Skipped (Grocy has no meal-plan copy of the recipe; entry type not 'recipe'?):"
+        )
+        lines += [f"  — {label}" for label in skipped]
 
     return "\n".join(lines)
 
@@ -141,6 +176,8 @@ async def meal_plan_summary_data(
         section["id"]: section.get("name", f"Section {section['id']}") for section in sections
     }
 
+    product_map = await _product_names(client, entries)
+
     result_entries = []
     for entry in sorted(entries, key=lambda item: (item.get("day", ""), item.get("id", 0))):
         current_section_id = _meal_plan_section_id(entry)
@@ -149,6 +186,7 @@ async def meal_plan_summary_data(
                 **entry,
                 "recipe_name": recipe_map.get(entry.get("recipe_id")),
                 "section_name": section_map.get(current_section_id),
+                "product_name": product_map.get(entry.get("product_id")),
             }
         )
 
@@ -177,7 +215,10 @@ async def meal_plan_summary(
     if section_id is not None:
         lines.append(f"  section_id: {section_id}")
     for entry in entries:
-        label = entry.get("recipe_name") or entry.get("note") or entry.get("type") or "entry"
+        names = {entry.get("recipe_id"): entry.get("recipe_name")}
+        products = {entry.get("product_id"): entry.get("product_name")}
+        label = meal_plan_entry_label(entry, names, products)
+        label = label or entry.get("note") or entry.get("type") or "entry"
         section_name = entry.get("section_name")
         section_suffix = f" [{section_name}]" if section_name else ""
         lines.append(f"  [{entry.get('id')}] {entry.get('day')} — {label}{section_suffix}")

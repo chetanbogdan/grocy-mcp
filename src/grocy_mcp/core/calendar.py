@@ -68,6 +68,10 @@ async def calendar_summary_data(
                 continue
         battery_rows.append(row)
 
+    product_map = {}
+    if any(row.get("type") == "product" for row in meal_plan_entries):
+        product_map = {p["id"]: p.get("name") for p in await client.get_objects("products")}
+
     meal_rows = []
     for row in meal_plan_entries:
         day = _parse_date(row.get("day"))
@@ -78,6 +82,7 @@ async def calendar_summary_data(
             {
                 **row,
                 "recipe_name": recipe_map.get(row.get("recipe_id")),
+                "product_name": product_map.get(row.get("product_id")),
             }
         )
 
@@ -135,7 +140,12 @@ async def calendar_summary(
     if data["meal_plan"]:
         lines.append("Meal plan:")
         for entry in sorted(data["meal_plan"], key=lambda row: row.get("day", ""))[:5]:
-            label = entry.get("recipe_name") or entry.get("note") or "entry"
+            label = (
+                entry.get("recipe_name")
+                or entry.get("product_name")
+                or entry.get("note")
+                or "entry"
+            )
             lines.append(f"  [{entry.get('id')}] {entry.get('day')} — {label}")
 
     return "\n".join(lines)

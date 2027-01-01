@@ -1,5 +1,7 @@
 """Tests for GrocyClient."""
 
+import json
+
 import httpx
 import pytest
 
@@ -73,7 +75,7 @@ async def test_get_volatile_stock(client, mock_api):
         return_value=httpx.Response(
             200,
             json={
-                "expiring_products": [],
+                "due_products": [],
                 "expired_products": [],
                 "missing_products": [],
                 "overdue_products": [],
@@ -81,7 +83,7 @@ async def test_get_volatile_stock(client, mock_api):
         )
     )
     result = await client.get_volatile_stock()
-    assert "expiring_products" in result
+    assert "due_products" in result
 
 
 async def test_auth_error(client, mock_api):
@@ -211,3 +213,35 @@ async def test_url_trailing_slash_normalization(base_url, api_key):
     client = GrocyClient(base_url + "/", api_key)
     assert client._base == base_url + "/api"
     await client._client.aclose()
+
+
+async def test_transfer_stock_sends_source_location(client, mock_api):
+    locations = mock_api.get("/stock/products/1/locations").mock(
+        return_value=httpx.Response(200, json=[{"location_id": 3}])
+    )
+    route = mock_api.post("/stock/products/1/transfer").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+    assert await client.get_product_stock_locations(1) == [{"location_id": 3}]
+    await client.transfer_stock(1, 2.0, 4, 3)
+    assert locations.called
+    assert json.loads(route.calls.last.request.content) == {
+        "amount": 2.0,
+        "location_id_from": 3,
+        "location_id_to": 4,
+    }
+
+
+async def test_add_shopping_list_item_merges_via_add_product(client, mock_api):
+    row = {"id": 4, "product_id": 2, "shopping_list_id": 3, "note": "salted"}
+    mock_api.get("/objects/shopping_list").respond(200, json=[row])
+    route = mock_api.post("/stock/shoppinglist/add-product").respond(204)
+    assert await client.add_shopping_list_item(2, 1.5, 3, "organic") == 4
+    with pytest.raises(GrocyValidationError):
+        await client.add_shopping_list_item(2, 0, 3)
+    assert json.loads(route.calls.last.request.content) == {
+        "product_id": 2,
+        "product_amount": 1.5,
+        "list_id": 3,
+        "note": "salted; organic",
+    }
